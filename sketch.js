@@ -1,0 +1,428 @@
+// =====================================================
+// 포켓 속에 모험을 가득 담고 — 나의 파트너 포켓몬 뽑기
+// =====================================================
+
+// ---------- 1. 어떤 포켓몬이 나올지 ----------
+const MIN_ID = 1;      // 전체: 1 ~ 1025
+const MAX_ID = 1025;   // 1세대만: 1 ~ 151
+// 직접 고른 포켓몬만 나오게 하려면 도감 번호를 적기 (비워두면 위 범위 전체)
+// 예) const CUSTOM_IDS = [1, 4, 7, 25, 133, 143];
+const CUSTOM_IDS = [];
+
+// ---------- 2. 그래픽 파일 ----------
+const FILES = {
+  main: "main.jpg",               // 메인 (가로 화면)
+  mainMobile: "main-mobile.jpg",  // 메인 (세로 화면 / 폰)
+  sky: "sky.jpg",                 // 하늘 배경
+  grass: "grass.png",             // 풀 삼각형 하나
+  ball: "ball.png",               // 닫힌 몬스터볼
+  ballOpen: "ball-open.png",      // 열린 몬스터볼
+  dot: "dot.png",                 // 노란 동그라미
+  bubble: "bubble.png"            // '모험을 떠나자!' 말풍선 버튼
+};
+
+// ---------- 3. 폰트 / 색 ----------
+const FONT = "Galmuri11";   // 픽셀 폰트 (index.html에서 불러옴)
+const RED = "#E50012";
+const YELLOW = "#FFF100";
+const BLUE = "#009AFF";
+
+// =====================================================
+// 이 아래는 동작 코드
+// =====================================================
+const TYPE_KO = {
+  normal: "노말", fire: "불꽃", water: "물", grass: "풀", electric: "전기",
+  ice: "얼음", fighting: "격투", poison: "독", ground: "땅", flying: "비행",
+  psychic: "에스퍼", bug: "벌레", rock: "바위", ghost: "고스트", dragon: "드래곤",
+  dark: "악", steel: "강철", fairy: "페어리"
+};
+
+let W = 1600, H = 1000, P = false;   // P: 세로 화면(폰)인지
+let S = 1, mx = 0, my = 0;
+let img = {};
+let scene = "main";      // main | grass | throw | reveal
+let phase = "search";    // 풀숲 안에서: search | found
+let current = null, nextPoke = null, lastId = 0;
+let fetching = false, fetchError = false;
+let steps = 0, stepsNeeded = 3;
+let shakeT = 0, shakeX = 0, shakeY = 0;
+let foundX = 800, foundY = 600;
+let throwStart = 0, revealStart = 0;
+let grass = [];
+let buttons = [];
+
+function preload() {
+  for (const k in FILES) img[k] = loadImage(FILES[k]);
+}
+
+function setup() {
+  createCanvas(100, 100);
+  fit();
+  textFont(FONT);
+  document.fonts.load("44px " + FONT);
+  document.fonts.load("bold 44px " + FONT);
+}
+
+function windowResized() { fit(); }
+
+// 화면 방향에 맞춰 가로(1600x1000) / 세로(900x1600) 기준 크기 정하기
+function fit() {
+  P = windowHeight > windowWidth;
+  W = P ? 900 : 1600;
+  H = P ? 1600 : 1000;
+  S = min(windowWidth / W, windowHeight / H);
+  resizeCanvas(floor(W * S), floor(H * S));
+  makeGrass();
+}
+
+function draw() {
+  mx = mouseX / S;
+  my = mouseY / S;
+  buttons = [];
+  push();
+  scale(S);
+  if (scene === "main") drawMain();
+  else if (scene === "grass") drawGrassScene();
+  else if (scene === "throw") drawThrow();
+  else if (scene === "reveal") drawReveal();
+  pop();
+}
+
+// ================= 메인 =================
+function drawMain() {
+  image(P ? img.mainMobile : img.main, 0, 0, W, H);
+
+  // '모험을 떠나자!' 말풍선 — 그림 위치 그대로 위에 올려서 통통 움직이게
+  const r = P ? [0.623, 0.871, 0.347, 0.058] : [0.779, 0.752, 0.195, 0.094];
+  const bx = r[0] * W, by = r[1] * H, bw = r[2] * W, bh = r[3] * H;
+  const hover = mx > bx && mx < bx + bw && my > by && my < by + bh;
+  const sc = hover ? 1.1 : 1.02 + (sin(frameCount * 0.08) + 1) * 0.025;
+  push();
+  translate(bx + bw / 2, by + bh / 2);
+  scale(sc);
+  imageMode(CENTER);
+  image(img.bubble, 0, 0, bw, bh);
+  pop();
+  cursor(hover ? HAND : ARROW);
+}
+
+// ================= 풀숲 =================
+function drawGrassScene() {
+  cursor(ARROW);
+  drawWorld();
+
+  if (phase === "search") {
+    if (steps >= stepsNeeded && nextPoke && shakeT === 0) {
+      phase = "found";
+      foundX = random(0.2, 0.8) * W;
+    }
+    if (fetchError) dialog("포켓몬 불러오기 실패 ㅠㅠ 다시 눌러줘!");
+    else if (steps >= stepsNeeded) dialog("부스럭... 부스럭...");
+    else dialog("풀숲을 눌러서 파트너를 찾아보자!");
+  } else {
+    // 느낌표 말풍선
+    const by = foundY - 230 + sin(frameCount * 0.2) * 10;
+    stroke(YELLOW); strokeWeight(10); fill(255);
+    circle(foundX, by, 110);
+    noStroke(); fill(RED);
+    textAlign(CENTER, CENTER); textStyle(BOLD); textSize(66);
+    text("!", foundX, by + 2);
+    textStyle(NORMAL);
+    dialog("앗! 뭔가 있다! 눌러서 몬스터볼을 던지자!");
+  }
+}
+
+function drawWorld() {
+  image(img.sky, 0, 0, W, H);
+  drawGrass();
+}
+
+// 풀숲: 삼각형 한 개 그림을 줄줄이 깔기 (뒷줄 → 앞줄)
+function makeGrass() {
+  grass = [];
+  const tw = max(W, H) * 0.115;          // 삼각형 너비
+  const th = tw * 0.88;                  // 삼각형 높이
+  const sp = H * (P ? 0.07 : 0.096);     // 줄 간격
+  const top = H * (P ? 0.36 : 0.13);     // 맨 윗줄 꼭대기 위치
+  const lightBand = [8, 200, 5], darkBand = [27, 137, 22];
+  let r = 0;
+  for (let base = top + th; base - th < H; base += sp, r++) {
+    const row = { base, prevBase: base - sp, tw, th, tris: [], first: r === 0 };
+    const t = constrain(r / 7, 0, 1);
+    row.band = lerpColor(color(...darkBand), color(...lightBand), t);
+    const offset = (r % 2) * tw / 2;
+    for (let x = -tw + offset; x < W + tw; x += tw) {
+      row.tris.push({ x, seed: random(1000) });
+    }
+    grass.push(row);
+  }
+}
+
+function drawGrass() {
+  if (shakeT > 0) shakeT--;
+  for (const row of grass) {
+    if (!row.first) {
+      noStroke(); fill(row.band);
+      rect(0, row.prevBase - 3, W, row.base - row.prevBase + 3);
+    }
+    for (const t of row.tris) {
+      let off = 0;
+      if (scene === "grass" && shakeT > 0 && abs(t.x + row.tw / 2 - shakeX) < row.tw * 1.6 && abs(row.base - shakeY) < row.th * 1.2) {
+        off = sin(frameCount * 1.3 + t.seed) * shakeT * 0.8;
+      }
+      if (scene === "grass" && phase === "found" && abs(t.x + row.tw / 2 - foundX) < row.tw && abs(row.base - foundY) < row.th * 0.8) {
+        off += sin(frameCount * 0.9 + t.seed) * 5;
+      }
+      image(img.grass, t.x + off, row.base - row.th, row.tw, row.th);
+    }
+  }
+}
+
+// ================= 몬스터볼 던지기 =================
+function drawThrow() {
+  drawWorld();
+  const t = frameCount - throwStart;
+  const D = P ? 170 : 190;              // 몬스터볼 크기
+  const sx = W * 0.05, sy = H + 100;    // 던지는 위치 (왼쪽 아래)
+  const tx = foundX, ty = foundY - 60;  // 떨어지는 위치
+  let x = tx, y = ty, rot = 0;
+
+  if (t < 45) {                         // 날아가기
+    const p = t / 45;
+    x = lerp(sx, tx, p);
+    y = lerp(sy, ty, p) - sin(p * PI) * H * 0.4;
+    rot = p * TWO_PI * 2;
+  } else if (t < 60) {                  // 통 튀기
+    y = ty - sin((t - 45) / 15 * PI) * 50;
+  } else if (t < 190) {                 // 흔들흔들 3번
+    for (const w0 of [70, 110, 150]) {
+      if (t >= w0 && t < w0 + 26) rot = sin((t - w0) / 26 * TWO_PI) * 0.35;
+    }
+  }
+
+  imageMode(CENTER);
+  if (t < 225) {
+    push();
+    translate(x, y);
+    rotate(rot);
+    image(img.ball, 0, 0, D, D);
+    pop();
+  } else {
+    // 열린 몬스터볼 + 빛 + 포켓몬 튀어나오기
+    const e = easeOut(constrain((t - 230) / 40, 0, 1));
+    noStroke();
+    fill(255, 250, 200, 170);
+    circle(x, y - 80, 560 * e);
+    fill(255, 255, 255, 210);
+    circle(x, y - 80, 320 * e);
+
+    const pop1 = 1 + sin(constrain((t - 225) / 12, 0, 1) * PI) * 0.15;
+    const ow = D * 1.25 * pop1;
+    image(img.ballOpen, x + D * 0.05, y - D * 0.12, ow, ow * img.ballOpen.height / img.ballOpen.width);
+
+    if (current.img) image(current.img, x, y - 240 * e, 340 * e, 340 * e);
+  }
+  imageMode(CORNER);
+
+  // 딸깍! 반짝이
+  if (t >= 190 && t < 228) {
+    fill(YELLOW); stroke(255); strokeWeight(3);
+    for (let i = 0; i < 6; i++) {
+      const a = i * TWO_PI / 6 + 0.3;
+      const d = 120 + (t - 190) * 2;
+      star(x + cos(a) * d, y + sin(a) * d, 12, 26);
+    }
+  }
+
+  if (t < 190) dialog("가랏, 몬스터볼!");
+  else if (t < 225) dialog("딸깍!");
+  else dialog("나의 파트너가 나타났다!");
+
+  // 하얗게 부드럽게 넘어가기
+  if (t > 290) { noStroke(); fill(255, map(t, 290, 310, 0, 255)); rect(0, 0, W, H); }
+  if (t > 310) { scene = "reveal"; revealStart = frameCount; }
+}
+
+// ================= 파트너 공개 =================
+function drawReveal() {
+  image(img.sky, 0, 0, W, H);
+  stripes();
+
+  // 둥실둥실 노란 동그라미
+  const dots = P
+    ? [[0.12, 0.17, 60], [0.85, 0.22, 45], [0.9, 0.42, 70], [0.08, 0.4, 40]]
+    : [[0.08, 0.33, 60], [0.5, 0.27, 45], [0.5, 0.86, 65], [0.06, 0.8, 40]];
+  imageMode(CENTER);
+  for (let i = 0; i < dots.length; i++) {
+    const [dx, dy, ds] = dots[i];
+    image(img.dot, dx * W, dy * H + sin(frameCount * 0.04 + i) * 8, ds, ds);
+  }
+
+  // 포켓몬
+  const px = P ? W / 2 : 450, py = P ? H * 0.3 : 560, ps = P ? 560 : 560;
+  noStroke(); fill(255, 255, 255, 170);
+  circle(px, py, ps * 1.12);
+  if (current.img) image(current.img, px, py - 15 + sin(frameCount * 0.05) * 12, ps, ps);
+  imageMode(CORNER);
+
+  // 정보 카드
+  const cx = P ? 50 : 860, cy = P ? H * 0.5 : 200;
+  const cw = P ? W - 100 : 660, ch = P ? H * 0.29 : 470;
+  fill(255); stroke(YELLOW); strokeWeight(10);
+  rect(cx, cy, cw, ch, 40);
+  noStroke();
+  textAlign(LEFT, TOP);
+  const ix = cx + 50;
+  fill(130); textSize(26);
+  text("나의 파트너는...", ix, cy + 60);
+  fill(30); textStyle(BOLD); textSize(66);
+  text(current.name + "!", ix, cy + 100);
+  textStyle(NORMAL);
+  fill(BLUE); textSize(26);
+  text("No." + current.id + "  ·  " + current.types, ix, cy + 190);
+  fill(70); textSize(26); textLeading(42);
+  text(current.desc, ix, cy + 250, cw - 100, ch - 270);
+  textAlign(CENTER, CENTER);
+
+  const by = P ? cy + ch + 50 : 710;
+  const bw = (cw - 30) / 2;
+  button("다시 뽑기", cx, by, bw, 100, goGrass);
+  button("처음으로", cx + bw + 30, by, bw, 100, () => scene = "main", true);
+
+  const t = frameCount - revealStart;
+  if (t < 30) { noStroke(); fill(255, map(t, 0, 30, 255, 0)); rect(0, 0, W, H); }
+}
+
+// ================= 그리기 도구 =================
+function stripes() {
+  stripe(H * (P ? 0.06 : 0.077), H * (P ? 0.022 : 0.041));
+  stripe(H * (P ? 0.09 : 0.134), H * (P ? 0.012 : 0.021));
+}
+function stripe(y, h) {
+  const g = drawingContext.createLinearGradient(0, y, 0, y + h);
+  g.addColorStop(0, "#FFFFFF");
+  g.addColorStop(1, YELLOW);
+  noStroke(); fill(0);
+  drawingContext.fillStyle = g;
+  rect(0, y, W, h);
+}
+
+function star(x, y, r1, r2) {
+  beginShape();
+  for (let i = 0; i < 10; i++) {
+    const a = i * PI / 5 - HALF_PI, r = i % 2 ? r1 : r2;
+    vertex(x + cos(a) * r, y + sin(a) * r);
+  }
+  endShape(CLOSE);
+}
+
+// 말풍선 스타일 안내창
+function dialog(msg) {
+  const x = P ? 40 : 200, w = W - x * 2, h = 100, y = H - h - 40;
+  stroke(YELLOW); strokeWeight(10); fill(255);
+  rect(x, y, w, h, h / 2);
+  noStroke(); fill(BLUE);
+  textAlign(CENTER, CENTER); textStyle(BOLD); textSize(P ? 28 : 33);
+  text(msg, W / 2, y + h / 2);
+  textStyle(NORMAL);
+}
+
+function button(label, x, y, w, h, onClick, sub = false) {
+  // 클릭 위치 계산 (확대/축소 반영)
+  const m = drawingContext.getTransform();
+  const k = pixelDensity() * S;
+  const ax = (m.a * x + m.e) / k, ay = (m.d * y + m.f) / k;
+  const aw = w * m.a / k, ah = h * m.d / k;
+  const hover = mx > ax && mx < ax + aw && my > ay && my < ay + ah;
+
+  noStroke(); fill(0, 0, 0, 30);
+  rect(x, y + 8, w, h, h / 2);
+  stroke(YELLOW); strokeWeight(10);
+  if (sub) fill(hover ? "#FFFBD0" : 255);
+  else fill(hover ? "#FFE600" : YELLOW);
+  rect(x, y, w, h, h / 2);
+  noStroke(); fill(BLUE);
+  textAlign(CENTER, CENTER); textStyle(BOLD); textSize(33);
+  text(label, x + w / 2, y + h / 2);
+  textStyle(NORMAL);
+  buttons.push({ x: ax, y: ay, w: aw, h: ah, onClick });
+}
+
+function easeOut(p) { return 1 - pow(1 - p, 3); }
+
+// ================= 클릭 / 터치 =================
+function mousePressed() {
+  mx = mouseX / S;
+  my = mouseY / S;
+  for (const b of buttons) {
+    if (mx > b.x && mx < b.x + b.w && my > b.y && my < b.y + b.h) { b.onClick(); return; }
+  }
+  if (scene === "main") { goGrass(); return; }
+  if (scene === "grass") {
+    if (phase === "search") {
+      steps++;
+      shakeT = 18;
+      shakeX = mx;
+      shakeY = my;
+      if (fetchError) { fetchError = false; prefetch(); }
+    } else {
+      current = nextPoke;
+      nextPoke = null;
+      scene = "throw";
+      throwStart = frameCount;
+    }
+  }
+}
+
+// 폰에서 터치할 때 화면이 스크롤/확대되지 않게
+function touchStarted() { mousePressed(); return false; }
+
+function goGrass() {
+  cursor(ARROW);
+  scene = "grass";
+  phase = "search";
+  steps = 0;
+  stepsNeeded = floor(random(2, 5));   // 2~4번 누르면 발견
+  foundY = H * (P ? 0.62 : 0.6);
+  if (!nextPoke && !fetching) prefetch();
+}
+
+// ================= 포켓몬 불러오기 (PokeAPI) =================
+function pickId() {
+  let id;
+  do {
+    id = CUSTOM_IDS.length ? random(CUSTOM_IDS) : floor(random(MIN_ID, MAX_ID + 1));
+  } while (id === lastId && (CUSTOM_IDS.length > 1 || MAX_ID > MIN_ID));
+  lastId = id;
+  return id;
+}
+
+async function prefetch() {
+  fetching = true;
+  const id = pickId();
+  try {
+    const poke = await fetch("https://pokeapi.co/api/v2/pokemon/" + id).then(r => r.json());
+    const species = await fetch("https://pokeapi.co/api/v2/pokemon-species/" + id).then(r => r.json());
+    const ko = species.names.find(n => n.language.name === "ko");
+    const koTexts = species.flavor_text_entries.filter(f => f.language.name === "ko");
+    const data = {
+      id,
+      name: ko ? ko.name : poke.name,
+      types: poke.types.map(t => TYPE_KO[t.type.name] || t.type.name).join(" · "),
+      desc: koTexts.length
+        ? koTexts[koTexts.length - 1].flavor_text.replace(/[\n\f\r]/g, " ")
+        : "아직 한국어 도감 설명이 없어요.",
+      img: null
+    };
+    const url = poke.sprites.other["official-artwork"].front_default || poke.sprites.front_default;
+    loadImage(url, im => {
+      data.img = im;
+      nextPoke = data;
+      fetching = false;
+    }, () => { fetching = false; fetchError = true; });
+  } catch (e) {
+    console.error(e);
+    fetching = false;
+    fetchError = true;
+  }
+}
